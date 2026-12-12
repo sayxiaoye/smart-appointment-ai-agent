@@ -39,6 +39,13 @@ SYSTEM_PROMPT = (
     "slot 是用户在给出要预约的信息（我要预约、4个人、明天三点）。"
     "status 只用于问**自己已经下过的那一单**（我的预约、我约的、预约进度、约上了吗、还能取消吗）——"
     "它的对象永远是「我的单」。问「某位主持人某个时间有没有空」「某人现在忙不忙」是 question，"
+    "cancel 是用户要**取消已经落下的预约**（取消预约、退订、不去了、那单不要了、明天的取消掉）。"
+    "区别在于：问「还能取消吗」「怎么取消」是 status（问规则/状态）；"
+    "说「取消吧」「我要取消明天的」是 cancel（要执行）；**单独一句「取消」「取消掉」也是 cancel**，"
+    "不是 slot —— 只有当句子里同时带了要预约的信息（游戏/人数/时间/主持）时才算 slot。"
+    "cancel_targets 只在 clarification 是「取消哪一个预约」并且给了带序号的候选时使用："
+    "填用户指到的序号（从 1 开始，可多个，例如 [1] 或 [1,3]）；说「都取消」「两个都取消」就填全部序号；"
+    "说不清就别猜，clear 置 false。没有候选列表时必须为 null。"
     "哪怕句子里出现了人名和时间。"
     "resume 表示用户只想接着推进当前这单预约（继续、接着弄、下一步、继续预约），"
     "这时 slots 必须为空 —— 缺什么由系统自己问，不要替用户编一个问题。"
@@ -51,6 +58,7 @@ SYSTEM_PROMPT = (
     "source_pref 用 db、kb 或 both，表示**先查哪一边**（不是最终判定）："
     "档期、档案、人数、时长用 db，玩法、收费、地址用 kb。"
     "slots 只放这次明确说出的 game、player_count、start_time、duration、host_type、host_name。"
+    "cancel_targets 是顶层字段（不放进 slots），只在 cancel 时有值。"
     f"host_type 只能填 {host_type_choices('enum')} 之一，**不要填中文**；"
     "用户只说「专业」「店员」「自己玩」时，对应上面第一个、第二个、第三个。"
     "duration 一律换算成分钟并带单位，写成 \"90分钟\" 这种；"
@@ -157,6 +165,22 @@ async def understand(
         data.pop("ask", None)
         kind = str(data.get("missing") or "").strip().lower()
         data["missing"] = kind if kind in MISSING_KINDS else "intent"
+
+    targets = data.get("cancel_targets")
+    cleaned = []
+    if isinstance(targets, list):
+        for target in targets:
+            try:
+                value = int(str(target).strip())
+            except (TypeError, ValueError):
+                continue
+            if value >= 1:
+                cleaned.append(value)
+    # 字段永远存在（下游不用 `in` 判断）；非 cancel 或没提到目标就是 None
+    if data.get("intent") == "cancel":
+        data["cancel_targets"] = cleaned or None
+    else:
+        data["cancel_targets"] = None
 
     verdict = str(data.get("answer_to_pending") or "").strip().lower()
     data["answer_to_pending"] = verdict if verdict in ("accept", "reject", "unrelated") else None

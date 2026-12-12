@@ -137,6 +137,12 @@ def read_answer(text: str, pq: PendingQuestion) -> Optional[Dict[str, Any]]:
 
     expected = pq.get("expected", "free_text")
 
+    # 「取消哪一个预约」的候选选择不在这里解析：
+    # 既不是槽位值，也不能被下面的 `looks_like_cancel` 吞成"取消本次填写"
+    # （"取消第一个"含"取消"，词表短路会把它判成放弃）。交给 NLU 输出 cancel_targets。
+    if (pq.get("known") or {}).get("cancel_ids"):
+        return None
+
     if expected == "yes_no":
         head = raw[:6].lower()
         if any(w in head for w in _NO):

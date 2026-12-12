@@ -425,6 +425,80 @@
           "《"
         ]
       }
+    },
+    {
+      "name": "取消被当成新建（NLU 回归）",
+      "given": {},
+      "said": [
+        "我要取消明天下午的预约"
+      ],
+      "expect": {
+        "draft_empty": true,
+        "replies_none": [
+          "想玩哪款",
+          "请问想玩哪款"
+        ]
+      }
+    },
+    {
+      "name": "退订也是取消",
+      "given": {},
+      "said": [
+        "退订"
+      ],
+      "expect": {
+        "draft_empty": true,
+        "replies_none": [
+          "想玩哪款"
+        ]
+      }
+    },
+    {
+      "name": "不去了也是取消",
+      "given": {},
+      "said": [
+        "不去了"
+      ],
+      "expect": {
+        "draft_empty": true,
+        "replies_none": [
+          "想玩哪款"
+        ]
+      }
+    },
+    {
+      "name": "还能取消吗不是执行取消（仍是状态询问）",
+      "given": {},
+      "said": [
+        "还能取消吗"
+      ],
+      "expect": {
+        "draft_empty": true,
+        "replies_none": [
+          "未开始的预约"
+        ]
+      }
+    },
+    {
+      "name": "填写中说取消只清草稿、不声称取消",
+      "given": {
+        "draft": {
+          "game": "血染钟楼",
+          "player_count": 6,
+          "start_time": "+180m",
+          "duration": "90分钟"
+        }
+      },
+      "said": [
+        "取消"
+      ],
+      "expect": {
+        "draft_empty": true,
+        "pending_empty": true,
+        "replies_none": [
+          "预约已取消"
+        ]
+      }
     }
   ]
 }

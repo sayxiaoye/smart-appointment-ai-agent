@@ -14,7 +14,7 @@
 > 5. 拿不准某个东西该放哪个目录 → 查 README 分层表与 `tests/test_architecture.py`
 >    （config / common / parse / 领域）。
 
-**状态**：未完成 **5 项** · 已完成 **71 项** · 最后刷新 2026-12-12
+**状态**：未完成 **4 项** · 已完成 **72 项** · 最后刷新 2026-12-12
 
 ---
 
@@ -40,25 +40,6 @@
   ⑤ `user_behaviors.session_id` 同源改或停止写入（与行为表瘦身一起定）。
   **验收**：同用户开两个新对话互不串 pending/draft；`/chat/reset` 只清当前；`grep -rn '"session_id"' graph/ api/ domain/` 为 0。
   **与 B 的关系**：独立，B 不依赖它（`bookings` 不存会话列）。
-
-- [ ] **2026/12/12_12:03:45 · NLU 判不出「取消预约」意图（B 的前置）** ——
-  **真机复现**（2026-12-12，独立用户）：
-  - 「我要取消明天下午的预约」→ `intent=slot`，直接开始新建一单（回"请确认预约…"）
-  - 「取消吧，别约了」→ 同样判成 `slot`
-  - 只有**落单后单独说「取消」**才会命中 `booking.py` 的 `intent=cancel` 分支
-  **根因**：`graph/nlu.py` 的 `SYSTEM_PROMPT` 只把 `status` 描述成"我的预约/进度/还能取消吗"，
-  `cancel` 没有任何描述性说明；模型看到"取消 + 时间"就倾向 `slot`（把时间当槽位）。
-  **修法方向**（先拿评估集说话，别直接改提示词）：
-  ① 给 `cancel` 补一句判据（"要撤销某一单 → cancel；问某一单状态 → status"）；
-  ② 现有 `tests/fixtures/conversations.json` 里补"取消/退订/不去了"等说法，跑 `tools/eval_conversations.py`；
-  ③ 只有在评估集上稳定后才改提示词，避免修好取消、弄坏预约。
-  **还要能解析"取消哪一单"**：序号（"第2个"）、多选（"两个都取消"）、时间（"明天下午那个"）、
-  游戏名（"血染那单"）。输出结构化目标（序号列表），**不要用词表猜数字** ——
-  候选列表由 B 的多单追问放在 `pending(known=...)` 里，见设计稿 §4.2。
-  **现在它是多候选取消的唯一阻塞**：B 已实现"列出候选 + 挂 pending(choice)"，
-  但"取消第一个"没人解析（真机「取消」也会时而判成 unclear）。
-  **注意**：`intent=cancel` 与"取消本次填写"是同一入口，B 方案做完后它要能区分
-  "取消已落单的一单"和"放弃当前填写"——判定依据是**有没有未完成 draft**。
 
 - [ ] **2026/12/09_13:56:54 · 天气 MCP：超时口径与跨任务 teardown**（原 #33）——
   真机（带 `OPENWEATHER_API_KEY`）实测：API 不可达时服务端要 **12.5s** 才吐兜底文案，
@@ -126,6 +107,27 @@
 ---
 
 ## 已完成（最近在前）
+
+- [x] **2026/12/12_12:03:45 · NLU 判不出「取消预约」**（2026-12-12）——
+  **先量再改**：写了 A/B 脚本（同一批句子 × 3 遍，`temperature=0`），对比新旧提示词：
+  旧提示词 **6/8 不合格** ——「我要取消明天下午的预约」三种结果（status/cancel/cancel）、
+  「退订」出现 unclear、「不去了」2/3 判成 unclear、「取消第一个」有时判成 status、`cancel_targets` 恒为 None；
+  新提示词 **0/8 不合格**。
+  **改动**：① 提示词补 `cancel` 判据（"取消已经落下的预约"；"还能取消吗/怎么取消"仍是 status；
+  **单独一句「取消」也是 cancel，只有带预约信息才是 slot**）+ 顶层字段 `cancel_targets`
+  （候选序号，从 1 开始，可多个；"都取消"=全部；说不清不许猜）；
+  ② `graph/nlu.py` 归一化 `cancel_targets`（只留 ≥1 的整数、字段恒存在、非 cancel 一律置 None）；
+  ③ `graph/pending.py::read_answer`：候选选择类 pending（`known.cancel_ids`）**不再用词表解析**，
+  返回 None 交给 NLU —— 否则"取消第一个"会被 `looks_like_cancel` 吞成"取消本次填写"；
+  ④ `graph/nodes/entry.py`：`__cancel__` 只在**有草稿**、或**库里没有未开局的单**时按"放弃填写"处理；
+  有未开局的单时让位给 NLU（否则"取消第二个"永远走不到取消分支）；
+  ⑤ `graph/nodes/booking.py`：候选 pending 存 `cancel_ids` + `cancel_lines`，按 NLU 给的序号映射成 id，处理完清掉 pending。
+  **回归**：`tools/eval_conversations.py --runs 2` → **32 条全过、flaky 0**（含原有的预约/咨询/状态用例）；
+  新增 5 条取消用例（取消/退订/不去了/还能取消吗/填写中说取消）。
+  **单测**：`test_nlu_cancel_targets.py` 3 条（归一化/非 cancel 丢弃/未给目标为 None）、
+  图级 2 条（候选选择让位给 NLU、序号→id 映射）—— 都有"改回即红"的反证。**432 passed**。
+  **真机**：两条未开始的单 → 「取消」列出 2 条候选 → 「取消第二个」只取消卡卡颂，血染仍 booked。
+  注意：那次真机还暴露了「裸『取消』被判成 slot」——已补进提示词并复测。
 
 - [x] **2026/12/12_11:55:58 · B 方案：`bookings` 表 + 真取消**（2026-12-12）——
   **数据层**：`db/models.py::Booking`（17 个字段 + 两个索引）、`db/repositories/booking_repository.py`

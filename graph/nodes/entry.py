@@ -103,8 +103,18 @@ def make_entry_nodes(deps) -> Dict[str, Any]:
             return out
 
         if "__cancel__" in answer:
-            # 用户明确放弃的是**这次填写**（他正在回答一条追问）：只清 pending，不动数据库。
-            # 文案不能说"预约已取消" —— 已落单的单在这里没有任何变化。
+            # 两种"取消"要分清：
+            #   有草稿 → 放弃这次填写（只清 pending，不动数据库）；
+            #   没草稿、但库里有未开局的单 → 可能是"取消第二个"这种事，交给 NLU
+            #   （词表只会说"含取消"，分不出对象；候选选择也只能由模型判）；
+            #   没草稿、库里也没有单 → 还是老行为：清掉这条追问。
+            database = getattr(deps, "database", None)
+            try:
+                has_upcoming = bool(database is not None and database.get_upcoming_bookings())
+            except Exception:
+                has_upcoming = False
+            if not state.get("draft") and has_upcoming:
+                return out
             out["pending"] = {}
             out["stop_reason"] = "cancelled"
             out["replies"] = [line(SPEAKER_ASSISTANT, "好的，这次填写先取消；已经落单的预约不受影响。")]

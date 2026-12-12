@@ -207,6 +207,103 @@ def test_cancel_mid_clarification_clears_pending():
     asyncio.run(case())
 
 
+def test_cancel_word_defers_to_nlu_when_a_real_booking_exists():
+    """有未开局的单时，「取消第二个」不能被词表当成"放弃本次填写"。
+
+    没有可取消的单时仍走老行为（清掉当前追问）—— 那条由
+    `test_cancel_mid_clarification_clears_pending` 守着。
+    """
+
+    class WithUpcoming(FakeDB):
+        def __init__(self):
+            super().__init__()
+            self.calls = []
+
+        def get_upcoming_bookings(self):
+            return [{"id": 1, "game": "血染钟楼", "start_time": "2026-12-15 15:00"}]
+
+        def cancel_booking(self, booking_ids=None):
+            self.calls.append(booking_ids)
+            return {"status": "no_booking", "cancelled": [], "too_late": [],
+                    "candidates": [], "not_found": []}
+
+    async def case():
+        db = WithUpcoming()
+        llm = ScriptedChatModel(script={"*": J(intent="cancel", cancel_targets=[1])})
+        app = build_app(deps(llm, db=db))
+        c = cfg("defer")
+        await app.aupdate_state(c, {"pending": {
+            "p1": {"id": "p1", "source": "router", "expected": "free_text",
+                   "text": "你是想预约、想咨询，还是查一下进度？", "missing": [], "known": {}}
+        }})
+
+        out = await say(app, c, "取消第二个")
+        assert db.calls == [None], "应当走到真正的取消查询（没有候选所以按未指定处理）"
+        assert "这次填写先取消" not in out["replies"][0]
+
+    asyncio.run(case())
+
+
+def test_cancel_choice_pending_is_left_to_nlu():
+    """候选选择不能被词表吞成"取消本次填写"。"""
+    from graph.pending import read_answer
+
+    pq = {"id": "p1", "expected": "choice", "text": "要取消哪一个？",
+          "known": {"cancel_ids": [7, 8]}}
+    assert read_answer("取消第一个", pq) is None
+    assert read_answer("算了", pq) is None, "这一句也不是\"取消本次填写\"，它是在回答选哪个"
+
+    # 没有候选时不改变行为：仍按"取消本次填写"处理
+    plain = {"id": "p2", "expected": "free_text", "text": "还缺什么？", "known": {}}
+    assert read_answer("算了", plain) == {"__cancel__": True}
+
+
+def test_cancel_targets_map_to_booking_ids():
+    """NLU 给序号，节点按 pending.known.cancel_ids 映射成 id 再取消。"""
+    from datetime import datetime
+
+    class ChoiceDB(FakeDB):
+        def __init__(self):
+            super().__init__()
+            self.calls = []
+            self.candidates = [
+                {"id": 7, "game": "血染钟楼", "start_time": datetime(2026, 12, 13, 15, 0),
+                 "player_count": 6, "host_name": "陈屿", "host_type": "pro_host"},
+                {"id": 8, "game": "卡卡颂", "start_time": datetime(2026, 12, 14, 14, 0),
+                 "player_count": 4, "host_type": "self_play"},
+            ]
+
+        def cancel_booking(self, booking_ids=None):
+            self.calls.append(booking_ids)
+            if booking_ids is None:
+                return {"status": "needs_choice", "cancelled": [], "too_late": [],
+                        "candidates": self.candidates, "not_found": []}
+            picked = [b for b in self.candidates if b["id"] in booking_ids]
+            return {"status": "ok", "cancelled": picked, "too_late": [],
+                    "candidates": self.candidates, "not_found": []}
+
+    async def case():
+        db = ChoiceDB()
+        llm = ScriptedChatModel(script={
+            "取消第一个": J(intent="cancel", cancel_targets=[1]),
+            "取消第二个": J(intent="cancel", cancel_targets=[2]),
+            "*": J(intent="cancel"),
+        })
+        app = build_app(deps(llm, db=db))
+        c = cfg("choice")
+
+        first = await say(app, c, "取消")
+        assert "2 个未开始的预约" in first["replies"][0]
+        assert first["pending"], "候选要挂在 pending 上"
+
+        second = await say(app, c, "取消第二个")
+        assert db.calls == [None, [8]], f"序号 2 应该映射成 id 8：{db.calls}"
+        assert "卡卡颂" in second["replies"][0]
+        assert second["pending"] == {}, "处理完就不该再挂着候选问题"
+
+    asyncio.run(case())
+
+
 def test_multi_candidate_cancel_lists_them_and_stops():
     """两条未开始的单：列出来问，并且**本轮必须停住** —— 不能接着问"想玩哪款"。"""
     from datetime import datetime

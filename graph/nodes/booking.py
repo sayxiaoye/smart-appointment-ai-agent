@@ -13,7 +13,7 @@ from graph.parse.time import candidate_days
 # 时长解析在 `graph/parse/duration.py`：正则咬边界、支持"三个半小时"，
 # 也不会再让 "11.5小时" 因为含 "1.5" 而被算成 90 分钟。
 from graph.parse.duration import normalize_duration
-from graph.pending import new_pending, upsert
+from graph.pending import first, new_pending, upsert
 from graph.state import State
 from config.speakers import SPEAKER_BOOKING
 from graph.text import known_slots_note, line, push
@@ -50,14 +50,24 @@ def make_booking_nodes(deps) -> Dict[str, Any]:
                 out["replies"] = push(state, line(SPEAKER_BOOKING, "现在没法查询预约，请稍后再试。"))
                 return out
 
-            # 用户可能直接指定了目标（NLU 给结构化序号时才会出现，见 docs/bookings-table.md §4.2）
-            targets = (item.get("slots") or {}).get("cancel_targets") or None
-            report = database.cancel_booking(targets)
+            # 用户可能直接指定了目标：NLU 给的是**序号**（1 开始），
+            # 候选清单在上一轮挂的 pending.known.cancel_ids 里，这里做映射。
+            targets = item.get("cancel_targets") or None
+            head = first(state.get("pending") or {})
+            cancel_ids = ((head or {}).get("known") or {}).get("cancel_ids") or []
+            booking_ids = None
+            if targets and cancel_ids:
+                booking_ids = [cancel_ids[i - 1] for i in targets if 1 <= i <= len(cancel_ids)]
+            report = database.cancel_booking(booking_ids)
             status = report.get("status")
 
             out["stop_reason"] = "cancelled"
             out["draft"] = {}
             out["booking"] = {}
+
+            if cancel_ids:
+                # 用户已经选过并处理完，候选问题别留在那里
+                out["pending"] = {}
 
             if status == "ok":
                 out["replies"] = push(state, line(SPEAKER_BOOKING,
@@ -80,7 +90,12 @@ def make_booking_nodes(deps) -> Dict[str, Any]:
                     expected="choice",
                     turn=state.get("turn_no", 0),
                     text=line(SPEAKER_BOOKING, text),
-                    known={"cancel_candidates": [b["id"] for b in report["candidates"]]},
+                    known={
+                        "cancel_ids": [b["id"] for b in report["candidates"]],
+                        # 序号与文字一起存：NLU 的 cancel_targets 是"第几个"，
+                        # 而回显/诊断需要知道"第几个是哪一单"。
+                        "cancel_lines": [builder._cancel_line(b) for b in report["candidates"]],
+                    },
                 )
                 out["pending"] = upsert(state.get("pending") or {}, pq, drop_sources=("booking",))
                 # 本轮到此为止：问题已经问出去了，别再让 commit 接着问"想玩哪款"
